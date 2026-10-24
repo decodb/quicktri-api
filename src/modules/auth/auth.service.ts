@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   UnauthorizedException,
@@ -17,17 +18,24 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { SignInDto } from './dto/signin.dto';
 import { JwtService } from '@nestjs/jwt';
 import { JwtPayload } from './types/jwt.types.dto';
+import { ResendVerificationDto } from './dto/resend-verification-email.dto';
 
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
+  private readonly dummyHash: string;
 
   constructor(
     private prisma: PrismaService,
     private config: ConfigService,
     private mail: MailService,
     private jwtService: JwtService,
-  ) {}
+  ) {
+    this.dummyHash = bcrypt.hashSync(
+      'dummy-password-for-timing',
+      Number(this.config.getOrThrow<string>('PASSWORD_SALT_ROUNDS')),
+    );
+  }
 
   async signUp(dto: SignUpDto) {
     const existingUser = await this.prisma.user.findUnique({
@@ -125,6 +133,15 @@ export class AuthService {
         where: { token: hashToken },
       }),
     ]);
+
+    await this.mail.sendMail({
+      to: emailVerificationToken.user.email,
+      template: MailTemplate.RESET_PASSWORD_SUCCESS,
+      context: {
+        firstName: emailVerificationToken.user.firstName,
+        loginLink: `${this.config.get<string>('FRONTEND_URL')}/sign-in`,
+      },
+    });
 
     return { message: 'Email verified. You may continue to login.' };
   }
@@ -243,53 +260,118 @@ export class AuthService {
   }
 
   async signIn(dto: SignInDto) {
-    const existingUser = await this.prisma.user.findUnique({
-      where: { email: dto.email },
-    });
+    const email = dto.email.trim().toLowerCase();
 
-    if (!existingUser) {
-      throw new UnauthorizedException('Invalid credentials.');
-    }
-
-    if (!existingUser.isVerified) {
-      throw new UnauthorizedException('Please verify your email to login. ');
-    }
+    const user = await this.prisma.user.findUnique({ where: { email } });
 
     const passwordsMatch = await bcrypt.compare(
       dto.password,
-      existingUser.passwordHash,
+      user?.passwordHash ?? this.dummyHash,
     );
 
-    if (!passwordsMatch) {
+    if (!user || !passwordsMatch) {
       throw new UnauthorizedException('Invalid credentials.');
     }
 
-    const { id, email, role } = existingUser;
+    // checked AFTER the password, so only the account's real owner can learn it's unverified
+    if (!user.isVerified) {
+      throw new ForbiddenException({
+        code: 'EMAIL_NOT_VERIFIED',
+        message: 'Please verify your email to log in.',
+      });
+    }
+
+    const { id, firstName, lastName, role } = user;
 
     const { accessToken, refreshToken } = this.generateTokens({
       sub: id,
-      email,
+      email: user.email,
       role,
     });
 
-    const newExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-    const tokenHash = await bcrypt.hash(refreshToken, 10);
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const tokenHash = this.hashToken(refreshToken);
 
-    await this.prisma.refreshToken.upsert({
-      where: { userId: id },
-      update: {
-        tokenHash: tokenHash,
-        revoked: false,
-        expiresAt: newExpiry,
-      },
-      create: {
-        userId: id,
-        tokenHash: tokenHash,
-        expiresAt: newExpiry,
+    await this.prisma.$transaction([
+      this.prisma.refreshToken.upsert({
+        where: { userId: id },
+        update: { tokenHash, revoked: false, expiresAt },
+        create: { userId: id, tokenHash, expiresAt },
+      }),
+      this.prisma.user.update({
+        where: { id },
+        data: { lastActiveAt: new Date() },
+      }),
+    ]);
+
+    return {
+      user: { id, firstName, lastName, email: user.email, role },
+      accessToken,
+      refreshToken,
+    };
+  }
+
+  async resendVerificationByEmail(dto: ResendVerificationDto) {
+    const genericResponse = {
+      message:
+        'If an account exists and still needs verifying, a new verification email is on its way.',
+    };
+
+    const email = dto.email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({ where: { email } });
+
+    if (!user || user.isVerified) return genericResponse;
+
+    const token = crypto.randomBytes(32).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+    await this.prisma.emailVerificationToken.upsert({
+      where: { userId: user.id },
+      create: { userId: user.id, token: tokenHash, expiresAt },
+      update: { token: tokenHash, isUsed: false, usedAt: null, expiresAt },
+    });
+
+    const frontendUrl = this.config.getOrThrow<string>('FRONTEND_URL');
+    const verificationLink = `${frontendUrl}/verify-email?token=${token}`;
+
+    this.mail
+      .sendMail({
+        to: user.email,
+        template: MailTemplate.EMAIL_VERIFICATION,
+        context: { firstName: user.firstName, verificationLink },
+      })
+      .catch((error: unknown) =>
+        this.logger.error(
+          `Failed to send verification email to user ${user.id}`,
+          error instanceof Error ? error.stack : String(error),
+        ),
+      );
+
+    return genericResponse;
+  }
+
+  async getMe(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        role: true,
+        isVerified: true,
       },
     });
 
-    return { accessToken, refreshToken };
+    // token is valid but the account was deleted or never verified: treat as logged out
+    if (!user || !user.isVerified) {
+      throw new UnauthorizedException();
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { isVerified, ...profile } = user;
+    return profile;
   }
 
   private generateTokens(payload: JwtPayload) {
@@ -314,5 +396,9 @@ export class AuthService {
         expiresIn: this.config.getOrThrow<number>('JWT_REFRESH_TTL'),
       },
     );
+  }
+
+  private hashToken(token: string): string {
+    return crypto.createHash('sha256').update(token).digest('hex');
   }
 }
