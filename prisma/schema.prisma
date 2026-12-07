@@ -114,11 +114,10 @@ model UserProfileImage {
 }
 
 model Category {
-  id   String @id @default(uuid())
-  name String @unique
-
-  quizzes Quiz[]
-
+  id       String @id @default(uuid())
+  triviaId Int    @unique
+  name     String @unique
+  quizzes  Quiz[]
   @@map("category")
 }
 
