@@ -16,7 +16,32 @@ import {
 } from './quiz.constants';
 import { PrismaService } from 'src/core/prisma/prisma.service';
 import { TriviaService } from 'src/integrations/trivia/trivia.service';
-import { QuizStatus } from 'src/generated/prisma/enums';
+import { Difficulty, QuizStatus } from 'src/generated/prisma/enums';
+import { QuizPhase, QuizzesQueryDto } from './dto/quizzes-query.dto';
+import { Prisma } from 'src/generated/prisma/client';
+import { PaginatedResponse } from 'src/common/interfaces/paginated-response.interface';
+
+export interface QuizListItem {
+  id: string;
+  title: string;
+  description: string | null;
+  difficulty: Difficulty;
+  numberOfQuestions: number;
+  startTime: Date;
+  endTime: Date;
+  status: QuizStatus;
+  phase: QuizPhase;
+  createdAt: Date;
+  category: { id: string; name: string };
+}
+
+export interface QuizzesSummary {
+  total: number;
+  upcoming: number;
+  live: number;
+  completed: number;
+  cancelled: number;
+}
 
 @Injectable()
 export class QuizService {
@@ -125,5 +150,144 @@ export class QuizService {
         jobId: broadcastJobId(quizId, 'reminder'),
       });
     }
+  }
+
+  async findAll(
+    query: QuizzesQueryDto,
+  ): Promise<PaginatedResponse<QuizListItem>> {
+    const { page, limit } = query;
+    const now = new Date();
+    const where = this.buildWhere(query, now);
+
+    // one transaction so the count and the page agree with each other
+    const [totalItems, quizzes] = await this.prisma.$transaction([
+      this.prisma.quiz.count({ where }),
+      this.prisma.quiz.findMany({
+        where,
+        orderBy: this.buildOrderBy(query),
+        skip: (page - 1) * limit,
+        take: limit,
+        select: {
+          id: true,
+          title: true,
+          description: true,
+          difficulty: true,
+          numberOfQuestions: true,
+          startTime: true,
+          endTime: true,
+          status: true,
+          createdAt: true,
+          category: { select: { id: true, name: true } },
+        },
+      }),
+    ]);
+
+    const totalPages = Math.ceil(totalItems / limit);
+
+    return {
+      items: quizzes.map((quiz) => ({
+        ...quiz,
+        phase: this.toPhase(quiz.status, quiz.startTime, quiz.endTime, now),
+      })),
+      meta: {
+        currentPage: page,
+        itemsPerPage: limit,
+        totalItems,
+        totalPages,
+        hasNextPage: page < totalPages,
+        hasPreviousPage: page > 1,
+      },
+    };
+  }
+
+  // counts for the admin quizzes page header (the dashboard can reuse this too)
+  async getSummary(): Promise<QuizzesSummary> {
+    const now = new Date();
+
+    const [total, upcoming, live, completed, cancelled] =
+      await this.prisma.$transaction([
+        this.prisma.quiz.count(),
+        this.prisma.quiz.count({ where: this.phaseWhere('upcoming', now) }),
+        this.prisma.quiz.count({ where: this.phaseWhere('live', now) }),
+        this.prisma.quiz.count({ where: this.phaseWhere('completed', now) }),
+        this.prisma.quiz.count({ where: this.phaseWhere('cancelled', now) }),
+      ]);
+
+    return { total, upcoming, live, completed, cancelled };
+  }
+
+  /**
+   * Nothing flips a quiz's stored status to ACTIVE / COMPLETED when its time
+   * comes, so the phase is worked out from the start and end times. That keeps
+   * the list correct without needing a background job to update rows.
+   */
+  private toPhase(
+    status: QuizStatus,
+    startTime: Date,
+    endTime: Date,
+    now: Date,
+  ): QuizPhase {
+    if (status === QuizStatus.CANCELLED) return 'cancelled';
+    if (status === QuizStatus.COMPLETED || endTime <= now) return 'completed';
+    if (startTime <= now) return 'live';
+    return 'upcoming';
+  }
+
+  // the database-side twin of toPhase(), so filtering and counting agree with what is displayed
+  private phaseWhere(phase: QuizPhase, now: Date): Prisma.QuizWhereInput {
+    const inProgress = [QuizStatus.SCHEDULED, QuizStatus.ACTIVE];
+
+    switch (phase) {
+      case 'upcoming':
+        return { status: QuizStatus.SCHEDULED, startTime: { gt: now } };
+      case 'live':
+        return {
+          status: { in: inProgress },
+          startTime: { lte: now },
+          endTime: { gt: now },
+        };
+      case 'completed':
+        return {
+          OR: [
+            { status: QuizStatus.COMPLETED },
+            { status: { in: inProgress }, endTime: { lte: now } },
+          ],
+        };
+      case 'cancelled':
+        return { status: QuizStatus.CANCELLED };
+    }
+  }
+
+  private buildWhere(
+    { search, phase, difficulty, categoryId }: QuizzesQueryDto,
+    now: Date,
+  ): Prisma.QuizWhereInput {
+    // AND-ing separate conditions stops one filter's OR from clobbering another's
+    const and: Prisma.QuizWhereInput[] = [];
+
+    if (phase) and.push(this.phaseWhere(phase, now));
+    if (difficulty) and.push({ difficulty });
+    if (categoryId) and.push({ categoryId });
+    if (search)
+      and.push({
+        title: { contains: search, mode: Prisma.QueryMode.insensitive },
+      });
+
+    return and.length ? { AND: and } : {};
+  }
+
+  private buildOrderBy({
+    sortBy,
+    order,
+  }: QuizzesQueryDto): Prisma.QuizOrderByWithRelationInput[] {
+    const primary: Prisma.QuizOrderByWithRelationInput =
+      sortBy === 'title'
+        ? { title: order }
+        : sortBy === 'createdAt'
+          ? { createdAt: order }
+          : { startTime: order };
+
+    // id as a tie-breaker keeps pages stable when many rows share the same value
+    return [primary, { id: 'asc' }];
   }
 }
