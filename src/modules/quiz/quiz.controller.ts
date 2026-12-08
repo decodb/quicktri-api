@@ -1,4 +1,13 @@
-import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator'; // adjust paths
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CreateQuizDto } from './dto/create-quiz.dto';
@@ -35,5 +44,11 @@ export class QuizController {
   @Get('summary')
   getSummary() {
     return this.quizService.getSummary();
+  }
+
+  @Get(':id')
+  @Roles(Role.ADMIN)
+  findOne(@Param('id', ParseUUIDPipe) id: string) {
+    return this.quizService.findOne(id);
   }
 }

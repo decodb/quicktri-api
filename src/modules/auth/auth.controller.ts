@@ -21,7 +21,7 @@ import { CurrentUser } from './decorators/current-user.decorator';
 import { Role } from 'src/generated/prisma/enums';
 
 export interface JwtPayload {
-  sub: string;
+  userId: string;
   email: string;
   role: Role;
 }
@@ -78,7 +78,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @Get('me')
   me(@CurrentUser() user: JwtPayload) {
-    return this.authService.getMe(user.sub);
+    return this.authService.getMe(user.userId);
   }
 
   private setAuthCookies(

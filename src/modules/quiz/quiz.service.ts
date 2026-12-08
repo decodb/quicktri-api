@@ -200,6 +200,53 @@ export class QuizService {
     };
   }
 
+  async findOne(id: string) {
+    const quiz = await this.prisma.quiz.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        difficulty: true,
+        numberOfQuestions: true,
+        startTime: true,
+        endTime: true,
+        status: true,
+        createdAt: true,
+        category: { select: { id: true, name: true } },
+        createdBy: { select: { firstName: true, lastName: true } },
+        questions: {
+          select: {
+            id: true,
+            text: true,
+            type: true,
+            options: true,
+            correctAnswer: true,
+          },
+          orderBy: { id: 'asc' },
+        },
+        _count: { select: { quizResults: true } },
+      },
+    });
+
+    if (!quiz) {
+      throw new NotFoundException('Quiz not found.');
+    }
+
+    const { _count, ...rest } = quiz;
+
+    return {
+      ...rest,
+      participants: _count.quizResults,
+      phase: this.toPhase(
+        quiz.status,
+        quiz.startTime,
+        quiz.endTime,
+        new Date(),
+      ),
+    };
+  }
+
   // counts for the admin quizzes page header (the dashboard can reuse this too)
   async getSummary(): Promise<QuizzesSummary> {
     const now = new Date();
