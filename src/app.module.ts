@@ -10,6 +10,7 @@ import { redisConnectionFromUrl } from './common/config/redis';
 import { QuizModule } from './modules/quiz/quiz.module';
 import { CategoryModule } from './modules/category/category.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
+import { StudentQuizModule } from './modules/student-quiz/student-quiz.module';
 
 @Module({
   imports: [
@@ -31,6 +32,7 @@ import { DashboardModule } from './modules/dashboard/dashboard.module';
     }),
     CategoryModule,
     DashboardModule,
+    StudentQuizModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -268,7 +268,7 @@ export class QuizService {
    * comes, so the phase is worked out from the start and end times. That keeps
    * the list correct without needing a background job to update rows.
    */
-  private toPhase(
+  public toPhase(
     status: QuizStatus,
     startTime: Date,
     endTime: Date,
@@ -281,7 +281,7 @@ export class QuizService {
   }
 
   // the database-side twin of toPhase(), so filtering and counting agree with what is displayed
-  private phaseWhere(phase: QuizPhase, now: Date): Prisma.QuizWhereInput {
+  public phaseWhere(phase: QuizPhase, now: Date): Prisma.QuizWhereInput {
     const inProgress = [QuizStatus.SCHEDULED, QuizStatus.ACTIVE];
 
     switch (phase) {

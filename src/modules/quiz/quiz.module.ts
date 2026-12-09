@@ -23,5 +23,6 @@ import { CategoryController } from '../category/category.controller';
     TriviaService,
     CategoryService,
   ],
+  exports: [QuizService],
 })
 export class QuizModule {}
