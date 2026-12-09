@@ -9,6 +9,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { redisConnectionFromUrl } from './common/config/redis';
 import { QuizModule } from './modules/quiz/quiz.module';
 import { CategoryModule } from './modules/category/category.module';
+import { DashboardModule } from './modules/dashboard/dashboard.module';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { CategoryModule } from './modules/category/category.module';
       }),
     }),
     CategoryModule,
+    DashboardModule,
   ],
   controllers: [AppController],
   providers: [AppService],
